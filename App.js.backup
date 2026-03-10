@@ -1,0 +1,165 @@
+
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { View, Text, StyleSheet, Platform, TouchableOpacity, Alert, FlatList, Image, ActivityIndicator } from "react-native";
+
+let YoutubePlayer;
+let AsyncStorage;
+if (Platform.OS !== 'web') {
+  YoutubePlayer = require("react-native-youtube-iframe").default;
+  AsyncStorage = require("@react-native-async-storage/async-storage").default;
+}
+
+export default function App() {
+  const [points, setPoints] = useState(0);
+  const [videos, setVideos] = useState([]); // News List
+  const [selectedVideo, setSelectedVideo] = useState("iee2TATGMyI"); 
+  const [showClaimButton, setShowClaimButton] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const playerRef = useRef(null);
+
+  // 1. Load Data (Points & News)
+  useEffect(() => {
+    loadPoints();
+    fetchGhanaNews();
+  }, []);
+
+  const loadPoints = async () => {
+    let saved = (Platform.OS === 'web') ? window.localStorage.getItem('user_points') : await AsyncStorage.getItem('user_points');
+    if (saved) setPoints(parseInt(saved));
+  };
+
+  const fetchGhanaNews = async () => {
+    try {
+      // Note: Use your YouTube API Key here for real data
+      const response = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&q=Ghana+News+Today&type=video&maxResults=8&key=AIzaSyAD3c_rWH5Ar20wPXgwWo2-l6cB2jmjojo`);
+      const data = await response.json();
+      setVideos(data.items || []);
+      setLoading(false);
+    } catch (error) {
+      console.log(error);
+      setLoading(false);
+    }
+  };
+
+  // 2. Claim Logic
+  const handleReward = useCallback(async () => {
+    const newPoints = points + 10;
+    setPoints(newPoints);
+    if (Platform.OS === 'web') {
+      window.localStorage.setItem('user_points', newPoints.toString());
+      alert("💰 10 Points Added!");
+      setShowClaimButton(false); // 👈 Vanishes after click
+    } else {
+      await AsyncStorage.setItem('user_points', newPoints.toString());
+      Alert.alert("Success!", "10 Points Added!");
+    }
+  }, [points]);
+
+if (Platform.OS === 'web') {
+    useEffect(() => {
+      // Create the function that YouTube API calls
+      window.onYouTubeIframeAPIReady = () => {
+        playerRef.current = new window.YT.Player('pc-player', {
+          height: '350',
+          width: '70%',
+          videoId: selectedVideo,
+          events: {
+            'onStateChange': (event) => {
+              // event.data === 0 means the video has FINISHED
+              if (event.data === window.YT.PlayerState.ENDED) {
+                console.log("Video Finished!");
+                setShowClaimButton(true); // 👈 THIS SHOWS THE BUTTON
+              }
+            }
+          }
+        });
+      };
+
+      // Load the YouTube Script
+      if (!window.YT) {
+        const tag = document.createElement('script');
+        tag.src = "https://www.youtube.com/iframe_api";
+        const firstScriptTag = document.getElementsByTagName('script')[0];
+                firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+      } else {
+        window.onYouTubeIframeAPIReady();
+      }
+
+      return () => {
+        if (playerRef.current) playerRef.current.destroy();
+      };
+    }, [selectedVideo]);
+
+    return (
+      <View style={styles.webContainer}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Ghana News Rewards (PC)</Text>
+          <Text style={styles.pointsText}>💰 Points: {points}</Text>
+        </View>
+
+        {/* This div is where the video lives */}
+        <div style={styles.videoWrapper}>
+          <div id="pc-player"></div>
+        </div>
+
+        {/* BUTTON LOGIC */}
+        {showClaimButton ? (
+          <TouchableOpacity style={styles.btn} onPress={handleReward}>
+            <Text style={styles.btnText}>CLAIM 10 POINTS NOW</Text>
+          </TouchableOpacity>
+        ) : (
+          <Text style={styles.hint}>Watch to the end to earn points.</Text>
+        )}
+      </View>
+    );
+  }
+
+  // --- MOBILE VERSION ---
+  return (
+    <FlatList
+      data={videos}
+      keyExtractor={(item) => item.id.videoId}
+      ListHeaderComponent={
+        <>
+          <View style={styles.header}>
+            <Text style={styles.title}>Ghana Rewards</Text>
+            <Text style={styles.pointsText}>💰 {points} Points</Text>
+          </View>
+          <View style={styles.videoBox}>
+            <YoutubePlayer
+              height={230}
+              videoId={selectedVideo}
+              onChangeState={(s) => { if (s === "ended") handleReward(); }}
+            />
+          </View>
+          <Text style={styles.listTitle}>Latest News:</Text>
+        </>
+      }
+      renderItem={({ item }) => (
+        <TouchableOpacity style={styles.newsCard} onPress={() => setSelectedVideo(item.id.videoId)}>
+          <Image source={{ uri: item.snippet.thumbnails.medium.url }} style={styles.thumb} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.videoTitle}>{item.snippet.title}</Text>
+            <Text style={styles.channelName}>{item.snippet.channelTitle}</Text>
+          </View>
+        </TouchableOpacity>
+      )}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { backgroundColor: '#008000', padding: 40, alignItems: 'center', borderBottomLeftRadius: 30, borderBottomRightRadius: 30 },
+  title: { color: 'white', fontSize: 24, fontWeight: 'bold' },
+  pointsText: { color: '#FFD700', fontSize: 32, fontWeight: 'bold' },
+  webContainer: { flex: 1, backgroundColor: '#f0f0f0' },
+  webLayout: { flexDirection: 'row', padding: 20, width: '100%', maxWidth: 1200, alignSelf: 'center' },
+  videoBox: { marginTop: -20, marginHorizontal: 15, backgroundColor: 'black', borderRadius: 15, overflow: 'hidden' },
+  listTitle: { fontSize: 18, fontWeight: 'bold', marginVertical: 10 },
+  newsCard: { flexDirection: 'row', padding: 10, backgroundColor: 'white', marginBottom: 10, borderRadius: 10, alignItems: 'center' },
+  thumb: { width: 100, height: 60, borderRadius: 5, marginRight: 10 },
+  videoTitle: { fontSize: 13, fontWeight: 'bold', flex: 1 },
+  channelName: { fontSize: 11, color: 'gray' },
+  btn: { backgroundColor: '#008000', padding: 20, borderRadius: 10, marginTop: 20, alignItems: 'center', borderWidth: 2, borderColor: '#FFD700' },
+  btnText: { color: 'white', fontWeight: 'bold', fontSize: 18 }
+});

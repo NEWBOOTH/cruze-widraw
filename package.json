@@ -1,0 +1,21 @@
+{
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.2.0",
+    "@types/react": "~19.2.10",
+    "expo": "^55.0.5",
+    "expo-router": "^55.0.4",
+    "expo-splash-screen": "^55.0.10",
+    "expo-sqlite": "^55.0.10",
+    "firebase": "^12.10.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-native": "0.83.2",
+    "react-native-web": "^0.21.2",
+    "react-native-web-webview": "^1.0.2",
+    "react-native-webview": "13.16.0",
+    "react-native-youtube-iframe": "^2.4.1"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.2"
+  }
+}
