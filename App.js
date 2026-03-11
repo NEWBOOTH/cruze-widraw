@@ -2,10 +2,10 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
   View, Text, TouchableOpacity, Image,
-  ScrollView, StyleSheet, Platform, TextInput, Alert, LogBox, Share
+  ScrollView, StyleSheet, Platform, TextInput, Alert, LogBox, Share, Linking
 } from 'react-native';
 
-// 1. Only import Mobile Player if not on web
+// Mobile Player Setup
 let YoutubePlayer;
 if (Platform.OS !== 'web') {
   YoutubePlayer = require('react-native-youtube-iframe').default;
@@ -18,10 +18,8 @@ import {
 } from 'firebase/auth';
 import ReactNativeAsyncStorage from '@react-native-async-storage/async-storage';
 
-// Ignore specific console logs for a cleaner development experience
-LogBox.ignoreLogs(['[object Object]', 'postMessage']);
+LogBox.ignoreLogs(['[object Object]', 'postMessage', 'Setting a timer']);
 
-// --- FIREBASE CONFIG ---
 const firebaseConfig = {
   apiKey: "AIzaSyBVw51yYb2IiQluuohzDvp6KC_x_1cZqN8",
   authDomain: "cruze-widraw.firebaseapp.com",
@@ -35,320 +33,289 @@ const firebaseConfig = {
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 const DB_URL = firebaseConfig.databaseURL;
 let auth;
-try { auth = getAuth(app); } catch (e) {
+try {
   auth = initializeAuth(app, {
     persistence: Platform.OS === 'web' ? browserLocalPersistence : getReactNativePersistence(ReactNativeAsyncStorage),
   });
-}
+} catch (e) { auth = getAuth(app); }
 
 const showAlert = (title, message) => {
   if (Platform.OS === 'web') window.alert(`${title}: ${message}`);
   else Alert.alert(title, message);
 };
 
+const LONG_VIDEO_ID = "jfKfPfyJRdk"; // Replace with your 2-hour video ID
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState('home');
   const [userId, setUserId] = useState(null);
   const [points, setPoints] = useState(0);
   const [videos, setVideos] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('news ghana');
   const [selectedVideo, setSelectedVideo] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [secondsWatched, setSecondsWatched] = useState(0);
-  const [screen, setScreen] = useState('watch');
-  
-  const playerRef = useRef(null); // Used for Web API
 
-  // --- REFERRAL STATES ---
-  const [referrerBonusGiven, setReferrerBonusGiven] = useState(false); // Track if referrer bonus was already given to avoid duplicates
+  // --- TASK STATES ---
+  const [dailyWatchCount, setDailyWatchCount] = useState(0); // Task 1
+  const [longVideoProgress, setLongVideoProgress] = useState(0); // Task 2 (seconds)
+  const [notifSubscribed, setNotifSubscribed] = useState(false); // Task 4
+  const [referrals, setReferrals] = useState(0); // Referral Count
+  const [longWatchCount, setLongWatchCount] = useState(0); // Referral Milestone (5 videos @ 50s)
+  const [referredBy, setReferredBy] = useState(null);
+  const [referralBonusPaid, setReferralBonusPaid] = useState(false);
 
-  // --- 2. INITIALIZATION & AUTH ---
+  const webPlayerRef = useRef(null);
+
+  // 1. INITIALIZE & AUTH
   useEffect(() => {
     const init = async () => {
-      let referrerCodeFromUrl = null;
-      // --- Get referrer code from URL if on web ---
+      let refBy = null;
       if (Platform.OS === 'web') {
-        const urlParams = new URLSearchParams(window.location.search);
-        referrerCodeFromUrl = urlParams.get('ref');
+        const ytTag = document.createElement('script');
+        ytTag.src = "https://www.youtube.com/iframe_api";
+        document.body.appendChild(ytTag);
+        refBy = new URLSearchParams(window.location.search).get('ref');
       }
 
       try {
         const userCred = await signInAnonymously(auth);
         const uid = userCred.user.uid;
         setUserId(uid);
-        console.log("Logged in as:", uid);
 
-        // Fetch user data using backticks
-        const response = await fetch(`${DB_URL}/users/${uid}.json`);
-        const userData = await response.json();
+        const res = await fetch(`${DB_URL}/users/${uid}.json`);
+        const data = await res.json();
 
-        if (userData === null) {
-          // Genuinely a new user
-          console.log("New user detected. Saving to DB...");
-          const newUser = {
-            points: 20, // Welcome bonus
-            joinedAt: Date.now(),
-            referredBy: null, // Will be set below if applicable
-            referrerBonusGiven: false // Flag to prevent duplicate bonus
-          };
-
-          // --- Check if this new user was referred ---
-          if (referrerCodeFromUrl && referrerCodeFromUrl !== uid) {
-            newUser.referredBy = referrerCodeFromUrl;
-            
-            // --- Give bonus points to the referrer ---
-            const referrerRef = `${DB_URL}/users/${referrerCodeFromUrl}.json`;
-            const referrerResponse = await fetch(referrerRef);
-            const referrerData = await referrerResponse.json();
-
-            if (referrerData && referrerData.points !== undefined && !referrerData.referrerBonusGiven) {
-              const newReferrerPoints = (referrerData.points || 0) + 50; // Referrer bonus
-              await fetch(referrerRef, {
-                method: 'PATCH',
-                body: JSON.stringify({
-                  points: newReferrerPoints,
-                  referrerBonusGiven: true // Mark bonus as given
-                })
-              });
-              console.log(`Gave ${referrerCodeFromUrl} 50 bonus points.`);
-            }
-          }
-
-          await fetch(`${DB_URL}/users/${uid}.json`, {
-            method: 'PUT',
-            body: JSON.stringify(newUser)
+        if (data) {
+          setPoints(data.points || 0);
+          setDailyWatchCount(data.dailyWatchCount || 0);
+          setLongVideoProgress(data.longVideoProgress || 0);
+          setNotifSubscribed(data.notifSubscribed || false);
+          setReferrals(data.referrals || 0);
+          setLongWatchCount(data.longWatchCount || 0);
+          setReferredBy(data.referredBy || null);
+          setReferralBonusPaid(data.referralBonusPaid || false);
+        } else {
+          await fetch(`${DB_URL}/users/${uid}.json`, { 
+            method: 'PUT', 
+            body: JSON.stringify({ points: 20, dailyWatchCount: 0, longVideoProgress: 0, referredBy: refBy }) 
           });
           setPoints(20);
-        } else {
-          // Existing user - load their points and referral status
-          console.log("Welcome back! Points loaded:", userData.points);
-          setPoints(userData.points || 0);
-          setReferrerBonusGiven(userData.referrerBonusGiven || false); // Load this flag
+          setReferredBy(refBy);
         }
-        fetchVideos();
-      } catch (e) {
-        console.log("Init Error:", e);
-      }
+        fetchVideos(searchQuery);
+      } catch (e) { console.log(e); }
     };
     init();
   }, []);
 
-  // --- 3. WEB AUTO-PLAY DETECTION ---
+  // 2. WEB PLAYER CONTROL
   useEffect(() => {
-    if (Platform.OS !== 'web' || !selectedVideo) return;
-
-    if (!window.YT) {
-      const tag = document.createElement('script');
-      tag.src = "https://www.youtube.com/iframe_api";
-      const firstScriptTag = document.getElementsByTagName('script')[0];
-      firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+    if (Platform.OS === 'web' && selectedVideo && activeTab === 'home') {
+      const setup = () => {
+        if (webPlayerRef.current?.destroy) webPlayerRef.current.destroy();
+        webPlayerRef.current = new window.YT.Player('web-v', {
+          videoId: selectedVideo,
+          events: { 'onStateChange': (e) => setPlaying(e.data === 1) }
+        });
+      };
+      if (window.YT?.Player) setup();
+      else window.onYouTubeIframeAPIReady = setup;
     }
+  }, [selectedVideo, activeTab]);
 
-    const initPlayer = () => {
-      if (playerRef.current && typeof playerRef.current.destroy === 'function') {
-        playerRef.current.destroy();
-      }
-      
-      playerRef.current = new window.YT.Player('web-player', {
-        videoId: selectedVideo,
-        events: {
-          'onStateChange': (event) => {
-            // 1 = Playing, 2 = Paused, 0 = Ended
-            if (event.data === 1) setPlaying(true);
-            else setPlaying(false);
-          }
-        }
-      });
-    };
-
-    if (window.YT && window. YT.Player) {
-      initPlayer();
-    } else {
-      window.onYouTubeIframeAPIReady = initPlayer;
-    }
-  }, [selectedVideo]);
-
-  const fetchVideos = async () => {
-    try {
-      const res = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&q=ghana+news+today&type=video&maxResults=10&key=AIzaSyAD3c_rWH5Ar20wPXgwWo2-l6cB2jmjojo`);
-      const data = await res.json();
-      if (data.items) {
-        setVideos(data.items);
-        setSelectedVideo(data.items[0].id.videoId);
-      }
-    } catch (e) { console.log("API Error", e); }
-  };
-
+  // 3. TIMER LOGIC (Strict)
   useEffect(() => {
-    let interval;
-    if (playing) {
-      interval = setInterval(() => setSecondsWatched(s => s + 1), 1000);
+    let interval = null;
+    if (playing && activeTab === 'home') {
+      interval = setInterval(() => {
+        setSecondsWatched(s => s + 1);
+        if (selectedVideo === LONG_VIDEO_ID) setLongVideoProgress(p => p + 1);
+      }, 1000);
     } else {
       clearInterval(interval);
     }
     return () => clearInterval(interval);
-  }, [playing]);
+  }, [playing, activeTab, selectedVideo]);
 
+  // 4. CLAIM LOGIC (Includes Task 1 & Referral Milestone)
   const handleClaim = async () => {
     const earned = Math.floor(secondsWatched / 10);
-    if (earned < 1) return showAlert("Wait", "Watch at least 10 seconds!");
-    
-    const newTotal = points + earned;
+    if (earned < 1) return showAlert("Wait", "Watch at least 10s.");
+
+    let newLongWatch = longWatchCount;
+    if (secondsWatched >= 50) newLongWatch += 1;
+
     try {
-      const response = await fetch(`${DB_URL}/users/${userId}.json`, {
-        method: 'PATCH',
-        body: JSON.stringify({ points: newTotal })
-      });
-      if (response.ok) {
-        setPoints(newTotal);
-        setSecondsWatched(0);
-        showAlert("Success", `Earned ${earned} points!`);
+      const nt = points + earned;
+      const updates = { 
+        points: nt, 
+        dailyWatchCount: dailyWatchCount + 1, 
+        longVideoProgress: longVideoProgress,
+        longWatchCount: newLongWatch 
+      };
+
+      await fetch(`${DB_URL}/users/${userId}.json`, { method: 'PATCH', body: JSON.stringify(updates) });
+      
+      setPoints(nt);
+      setDailyWatchCount(prev => prev + 1);
+      setLongWatchCount(newLongWatch);
+
+      // PAY REFERRER IF MILESTONE HIT
+      if (newLongWatch === 5 && referredBy && !referralBonusPaid) {
+        const refRes = await fetch(`${DB_URL}/users/${referredBy}.json`);
+        const refData = await refRes.json();
+        if (refData) {
+          await fetch(`${DB_URL}/users/${referredBy}.json`, { 
+            method: 'PATCH', body: JSON.stringify({ points: (refData.points || 0) + 50, referrals: (refData.referrals || 0) + 1 }) 
+          });
+          await fetch(`${DB_URL}/users/${userId}.json`, { method: 'PATCH', body: JSON.stringify({ referralBonusPaid: true }) });
+          setReferralBonusPaid(true);
+        }
       }
-    } catch (e) { console.log("Save Error", e); }
+
+      setSecondsWatched(0);
+      setPlaying(false);
+      showAlert("Success", `+${earned} Pts!`);
+    } catch (e) { console.log(e); }
   };
 
-  // --- REFERRAL LINK GENERATION ---
-  const getReferralLink = () => {
-    if (!userId) return "";
-    const baseUrl = Platform.OS === 'web' ? window.location.origin : 'https://cruze-widraw.web.app'; // Fallback for mobile deploy
-    return `${baseUrl}?ref=${userId}`;
+  // --- TASK 4: NOTIFICATION LOGIC ---
+  const handleSubscribePush = async () => {
+    if (Platform.OS !== 'web') return showAlert("Note", "Use a browser.");
+    try {
+      const permission = await window.Notification.requestPermission();
+      if (permission === 'granted') {
+        const swSource = `importScripts('https://sw.wpushorg.com/ps/sw.js');`;
+        const blob = new Blob([swSource], { type: 'application/javascript' });
+        const swUrl = URL.createObjectURL(blob);
+        await navigator.serviceWorker.register(swUrl);
+        setNotifSubscribed(true);
+        showAlert("Success", "Subscribed! Claim your points below.");
+      }
+    } catch (e) { showAlert("Error", "Check HTTPS connection."); }
   };
 
-  const copyToClipboard = async () => {
-    const link = getReferralLink();
-    if (Platform.OS === 'web') {
-      try {
-        await navigator.clipboard.writeText(link);
-        showAlert("Copied!", "Referral link copied to clipboard.");
-      } catch (err) {
-        console.error('Failed to copy!', err);
-        showAlert("Copy Failed", "Could not copy link.");
-      }
-    } else {
-      // For mobile, use the Share API
-      try {
-        await Share.share({
-          message: `Check out this app! Use my referral link: ${link}`,
-          url: link,
-          title: 'Invite a Friend'
-        });
-      } catch (error) {
-        console.error('Error sharing:', error.message);
-      }
-    }
+  const claimNotifReward = async () => {
+    const nt = points + 50;
+    await fetch(`${DB_URL}/users/${userId}.json`, { method: 'PATCH', body: JSON.stringify({ points: nt, notifSubscribed: true }) });
+    setPoints(nt);
+    showAlert("Task Done", "+50 Points!");
   };
 
-  // --- UI ---
-  if (screen === 'withdraw') {
-    return (
-      <View style={styles.container}>
-        <Text style={styles.title}>Withdraw</Text>
-        <TextInput placeholder="Enter MoMo Number" style={styles.input} keyboardType="numeric" />
-        <TouchableOpacity style={styles.btn} onPress={() => setScreen('watch')}>
-          <Text style={styles.btnText}>Submit Request</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => setScreen('watch')} style={{marginTop: 20}}><Text style={{color:'red', textAlign:'center'}}>Cancel</Text></TouchableOpacity>
-      </View>
-    );
-  }
+  const fetchVideos = async (q) => {
+    try {
+      const res = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&q=${encodeURIComponent(q)}&type=video&maxResults=10&key=AIzaSyAD3c_rWH5Ar20wPXgwWo2-l6cB2jmjojo`);
+      const data = await res.json();
+      if (data.items) { setVideos(data.items); setSelectedVideo(data.items[0].id.videoId); }
+    } catch (e) {}
+  };
+
+  const shareReferral = () => {
+    const link = `${window.location.origin}?ref=${userId}`;
+    navigator.clipboard.writeText(link);
+    showAlert("Copied", "Your invite link is copied!");
+  };
 
   return (
-    <ScrollView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.pointsText}>💰 {points} Pts</Text>
-        <Text style={{color:'white'}}>Watching: {secondsWatched}s | Worth: {Math.floor(secondsWatched/10)} Pts</Text>
-        <TouchableOpacity style={styles.claimBtn} onPress={handleClaim}>
-          <Text style={styles.claimBtnText}>CLAIM POINTS</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => setScreen('withdraw')} style={{marginTop: 10}}>
-            <Text style={{color: 'white', textDecorationLine: 'underline'}}>Withdraw Cash</Text>
-        </TouchableOpacity>
-      </View>
+    <View style={styles.container}>
+      {activeTab === 'home' && (
+        <ScrollView style={styles.content}>
+          <View style={styles.searchBar}>
+            <TextInput style={styles.searchInput} placeholder="Search..." placeholderTextColor="#666" value={searchQuery} onChangeText={setSearchQuery} onSubmitEditing={() => fetchVideos(searchQuery)} />
+          </View>
+          <View style={styles.playerWrap}>
+             <div id="web-v" style={{ width: '100%', height: '230px', backgroundColor: '#000' }}></div>
+          </View>
+          <View style={styles.timerRow}>
+            <View><Text style={styles.whiteB}>⏱ {secondsWatched}s</Text><Text style={styles.grayS}>{Math.floor(secondsWatched/10)} Pts</Text></View>
+            <TouchableOpacity style={styles.redBtnSmall} onPress={handleClaim}><Text style={styles.whiteB}>CLAIM</Text></TouchableOpacity>
+          </View>
+          {videos.map(v => (
+            <TouchableOpacity key={v.id.videoId} style={styles.vCard} onPress={() => {setPlaying(false); setSecondsWatched(0); setSelectedVideo(v.id.videoId);}}>
+              <Image source={{uri: v.snippet.thumbnails.medium.url}} style={styles.vThumb} />
+              <View style={{flex:1}}><Text style={styles.vTitle} numberOfLines={2}>{v.snippet.title}</Text><Text style={styles.grayS}>{v.snippet.channelTitle}</Text></View>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
 
-      <View style={styles.playerWrapper}>
-        {Platform.OS === 'web' ? (
-          <div id="web-player" style={{ width: '100%', height: '230px', backgroundColor: '#000' }}></div>
-        ) : (
-          selectedVideo && (
-            <YoutubePlayer
-              height={230}
-              play={playing}
-              videoId={selectedVideo}
-              onChangeState={s => setPlaying(s === 'playing')}
-            />
-          )
-        )}
-      </View>
+      {activeTab === 'tasks' && (
+        <ScrollView style={styles.content}>
+          <Text style={styles.pageTitle}>EARN MORE POINTS</Text>
+          
+          <View style={styles.taskCard}>
+            <Text style={styles.whiteB}>🤝 Referral Program</Text>
+            <Text style={styles.grayS}>Get 50 pts when friends watch 5 videos for 50s.</Text>
+            <TouchableOpacity style={styles.taskBtn} onPress={shareReferral}><Text style={styles.whiteB}>COPY INVITE LINK</Text></TouchableOpacity>
+          </View>
 
-      {/* REFERRAL SECTION */}
-      <View style={styles.referralSection}>
-          <Text style={styles.referralTitle}>Invite Friends & Earn!</Text>
-          <Text style={styles.referralSubtitle}>Give your friends 20pts when they join, and you get 50pts!</Text>
-          <TouchableOpacity style={styles.shareButton} onPress={copyToClipboard}>
-              <Text style={styles.shareButtonText}>Get Your Referral Link</Text>
+          <View style={styles.taskCard}>
+            <Text style={styles.whiteB}>Task 1: Watch 3 Videos</Text>
+            <Text style={styles.grayS}>Progress: {dailyWatchCount}/3</Text>
+          </View>
+
+          <View style={styles.taskCard}>
+            <Text style={styles.whiteB}>Task 2: Deep Diver (2hr Video)</Text>
+            <Text style={styles.grayS}>Progress: {Math.floor(longVideoProgress/60)} / 60 mins</Text>
+            <TouchableOpacity style={styles.taskBtn} onPress={() => { setSelectedVideo(LONG_VIDEO_ID); setActiveTab('home'); }}><Text style={styles.whiteB}>WATCH FEATURED VIDEO</Text></TouchableOpacity>
+          </View>
+
+          <View style={styles.taskCard}>
+            <Text style={styles.whiteB}>Task 3: Onclicka Ads</Text>
+            <div style={{marginTop:10}} dangerouslySetInnerHTML={{ __html: '<div data-banner-id="6085487"></div>' }} />
+          </View>
+
+          <View style={styles.taskCard}>
+            <Text style={styles.whiteB}>Task 4: Notification Sub</Text>
+            {!notifSubscribed ? (
+                <TouchableOpacity style={styles.taskBtn} onPress={handleSubscribePush}><Text style={styles.whiteB}>ALLOW NOTIFICATIONS</Text></TouchableOpacity>
+            ) : (
+                <TouchableOpacity style={[styles.taskBtn, {backgroundColor:'#008000'}]} onPress={claimNotifReward}><Text style={styles.whiteB}>CLAIM 50 PTS</Text></TouchableOpacity>
+            )}
+          </View>
+        </ScrollView>
+      )}
+
+      {activeTab === 'withdraw' && (
+        <View style={styles.content}>
+           <Text style={styles.pageTitle}>WALLET</Text>
+           <View style={{alignItems:'center', margin:20}}><Text style={styles.balanceText}>{points} Pts</Text></View>
+           <TextInput placeholder="Mobile Money Number" placeholderTextColor="#555" style={styles.input} keyboardType="numeric" />
+           <TouchableOpacity style={styles.redBtnLarge} onPress={() => showAlert("Info", "Min withdrawal: 5,000 Pts.")}><Text style={styles.whiteB}>SUBMIT WITHDRAWAL</Text></TouchableOpacity>
+        </View>
+      )}
+
+      <View style={styles.navbar}>
+        {['home', 'tasks', 'withdraw'].map(t => (
+          <TouchableOpacity key={t} onPress={() => {setPlaying(false); setActiveTab(t);}} style={styles.navItem}>
+             <Text style={[styles.navText, activeTab === t && {color:'#FF0000'}]}>{t.toUpperCase()}</Text>
           </TouchableOpacity>
+        ))}
       </View>
-
-      <Text style={styles.listTitle}>More Videos:</Text>
-      {videos.map(v => (
-        <TouchableOpacity key={v.id.videoId} style={styles.card} onPress={() => {setSelectedVideo(v.id.videoId); setSecondsWatched(0); setPlaying(false);}}>
-          <Image source={{uri: v.snippet.thumbnails.medium.url}} style={styles.thumb} />
-          <View style={{flex:1}}><Text style={styles.vTitle}>{v.snippet.title}</Text></View>
-        </TouchableOpacity>
-      ))}
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f0f0f0' },
-  header: { backgroundColor: '#008000', padding: 25, alignItems: 'center', borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
-  pointsText: { color: '#FFD700', fontSize: 35, fontWeight: 'bold' },
-  claimBtn: { backgroundColor: '#FFD700', padding: 12, borderRadius: 10, marginTop: 15, width: '80%', alignItems: 'center' },
-  claimBtnText: { color: '#008000', fontWeight: 'bold' },
-  playerWrapper: { padding: 10 },
-  card: { flexDirection: 'row', backgroundColor: 'white', padding: 10, margin: 10, borderRadius: 10, elevation: 2, alignItems: 'center' },
-  thumb: { width: 100, height: 60, marginRight: 10, borderRadius: 5 },
-  vTitle: { fontSize: 13, fontWeight: 'bold' },
-  listTitle: { fontSize: 18, fontWeight: 'bold', margin: 15 },
-  input: { borderBottomWidth: 1, margin: 20, padding: 10, fontSize: 18 },
-  btn: { backgroundColor: '#008000', padding: 15, margin: 20, alignItems: 'center', borderRadius: 10 },
-  btnText: { color: 'white', fontWeight: 'bold' },
-  title: { fontSize: 24, textAlign: 'center', marginTop: 50, fontWeight: 'bold' },
-  referralSection: {
-    backgroundColor: '#E8F5E9', // Light green background
-    margin: 15,
-    padding: 20,
-    borderRadius: 15,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#4CAF50', // Green border
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3.84,
-    elevation: 5,
-  },
-  referralTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#388E3C', // Darker green
-    marginBottom: 8,
-  },
-  referralSubtitle: {
-    fontSize: 12,
-    color: '#616161', // Grey text
-    textAlign: 'center',
-    marginBottom: 15,
-  },
-  shareButton: {
-    backgroundColor: '#4CAF50', // Green button
-    paddingVertical: 10,
-    paddingHorizontal: 25,
-    borderRadius: 25,
-    elevation: 2,
-  },
-  shareButtonText: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontSize: 14,
-  },
+  container: { flex: 1, backgroundColor: '#0F0F0F' },
+  content: { flex: 1, marginBottom: 70 },
+  searchBar: { padding: 10 },
+  searchInput: { backgroundColor: '#222', color: 'white', borderRadius: 20, paddingHorizontal: 15, height: 40 },
+  playerWrap: { backgroundColor: '#000' },
+  timerRow: { flexDirection: 'row', padding: 15, justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderColor: '#222' },
+  whiteB: { color: 'white', fontWeight: 'bold' },
+  grayS: { color: '#888', fontSize: 12 },
+  redBtnSmall: { backgroundColor: '#FF0000', padding: 10, borderRadius: 5 },
+  vCard: { flexDirection: 'row', paddingHorizontal: 15, marginBottom: 15, alignItems:'center' },
+  vThumb: { width: 120, height: 70, borderRadius: 8, marginRight: 15 },
+  vTitle: { color: 'white', fontSize: 14, fontWeight: 'bold' },
+  pageTitle: { color: 'white', fontSize: 22, textAlign: 'center', marginTop: 40, fontWeight: 'bold' },
+  taskCard: { backgroundColor: '#1A1A1A', margin: 15, padding: 20, borderRadius: 12 },
+  taskBtn: { backgroundColor: '#FF0000', marginTop: 12, padding: 12, borderRadius: 8, alignItems: 'center' },
+  balanceText: { color: '#00FF00', fontSize: 45, fontWeight: 'bold' },
+  input: { backgroundColor: '#1A1A1A', color: 'white', padding: 15, marginHorizontal: 20, marginVertical: 8, borderRadius: 10 },
+  redBtnLarge: { backgroundColor: '#FF0000', margin: 20, padding: 15, borderRadius: 10, alignItems: 'center' },
+  navbar: { flexDirection: 'row', height: 70, backgroundColor: '#0F0F0F', position: 'absolute', bottom: 0, width: '100%', justifyContent: 'space-around', alignItems: 'center', borderTopWidth: 1, borderColor: '#222' },
+  navText: { color: '#888', fontSize: 10, fontWeight: 'bold' }
 });
